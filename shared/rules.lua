@@ -1,0 +1,140 @@
+Open77AfkRules = {}
+
+function Open77AfkRules.isFinite(value)
+    return type(value) == "number" and value == value and value > -math.huge and value < math.huge
+end
+
+function Open77AfkRules.clamp(value, low, high)
+    if not Open77AfkRules.isFinite(value) then
+        return low
+    end
+    if value < low then return low end
+    if value > high then return high end
+    return value
+end
+
+function Open77AfkRules.sanitizeReason(raw, maxBytes)
+    if raw == nil then return "" end
+    local text = tostring(raw):gsub("[%c]", " ")
+    text = text:gsub("%s+", " "):match("^%s*(.-)%s*$") or ""
+    if text == "" then return "" end
+
+    local limit = tonumber(maxBytes) or 48
+    if limit <= 0 then return "" end
+
+    if #text > limit then
+        if utf8 and type(utf8.offset) == "function" then
+            local ok, boundary = pcall(utf8.offset, text, 0, limit + 1)
+            if ok and boundary and boundary > 1 then
+                text = text:sub(1, boundary - 1)
+            else
+                text = text:sub(1, limit)
+            end
+        else
+            text = text:sub(1, limit)
+        end
+        text = text:match("^%s*(.-)%s*$") or ""
+    end
+
+    return text
+end
+
+function Open77AfkRules.computePerspectiveScale(depth, fovDegrees, plateConfig)
+    local cfg = plateConfig or {}
+    local minScale = tonumber(cfg.minScale) or 0.25
+    local maxScale = tonumber(cfg.maxScale) or 2.5
+    local refDistance = tonumber(cfg.refDistance) or 5.0
+    local minDepth = tonumber(cfg.minDepth) or 1.25
+    local refFov = tonumber(cfg.refFov) or 68.0
+
+    if not Open77AfkRules.isFinite(depth) or depth <= 0 then
+        return maxScale
+    end
+
+    local effectiveDepth = math.max(depth, minDepth)
+    local fovFactor = 1.0
+    if Open77AfkRules.isFinite(fovDegrees) and fovDegrees > 1.0 and fovDegrees < 179.0 then
+        local clampedFov = Open77AfkRules.clamp(fovDegrees, 20.0, 120.0)
+        local refHalfTan = math.tan(math.rad(refFov) * 0.5)
+        local curHalfTan = math.tan(math.rad(clampedFov) * 0.5)
+        if curHalfTan > 0 then
+            fovFactor = refHalfTan / curHalfTan
+        end
+    end
+
+    local raw = (refDistance / effectiveDepth) * fovFactor
+    local clamped = Open77AfkRules.clamp(raw, minScale, maxScale)
+    return math.floor(clamped * 1000 + 0.5) / 1000
+end
+
+function Open77AfkRules.distance3D(a, b)
+    if type(a) ~= "table" or type(b) ~= "table" then
+        return nil
+    end
+    if not Open77AfkRules.isFinite(a.x) or not Open77AfkRules.isFinite(a.y) or not Open77AfkRules.isFinite(a.z) then
+        return nil
+    end
+    if not Open77AfkRules.isFinite(b.x) or not Open77AfkRules.isFinite(b.y) or not Open77AfkRules.isFinite(b.z) then
+        return nil
+    end
+    local dx = a.x - b.x
+    local dy = a.y - b.y
+    local dz = a.z - b.z
+    return math.sqrt(dx * dx + dy * dy + dz * dz)
+end
+
+function Open77AfkRules.yawDeltaDegrees(a, b)
+    if not Open77AfkRules.isFinite(a) or not Open77AfkRules.isFinite(b) then
+        return 0
+    end
+    local diff = (a - b) % 360
+    if diff > 180 then
+        diff = 360 - diff
+    elseif diff < -180 then
+        diff = diff + 360
+    end
+    return math.abs(diff)
+end
+
+function Open77AfkRules.postureOffsetZ(isCrouched, isInVehicle, plateConfig)
+    local cfg = plateConfig or {}
+    if isInVehicle == true then
+        return tonumber(cfg.offsetVehicle) or 1.68
+    end
+    if isCrouched == true then
+        return tonumber(cfg.offsetCrouched) or 1.58
+    end
+    return tonumber(cfg.offsetStanding) or 2.28
+end
+
+function Open77AfkRules.selectNearestPlayers(candidates, limit)
+    if type(candidates) ~= "table" then return {} end
+    local maxCount = tonumber(limit) or 28
+    if maxCount <= 0 then return {} end
+
+    local copy = {}
+    for _, item in ipairs(candidates) do
+        if type(item) == "table" and item.playerId ~= nil then
+            copy[#copy + 1] = item
+        end
+    end
+
+    table.sort(copy, function(left, right)
+        local ld = Open77AfkRules.isFinite(left.distance) and left.distance or math.huge
+        local rd = Open77AfkRules.isFinite(right.distance) and right.distance or math.huge
+        if math.abs(ld - rd) > 1e-6 then
+            return ld < rd
+        end
+        return (tonumber(left.playerId) or 0) < (tonumber(right.playerId) or 0)
+    end)
+
+    if #copy <= maxCount then
+        return copy
+    end
+
+    local trimmed = {}
+    for i = 1, maxCount do
+        trimmed[i] = copy[i]
+    end
+    return trimmed
+end

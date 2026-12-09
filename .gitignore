@@ -1,0 +1,9 @@
+# Generated Open77 LuaLS type definitions
+open77-client.d.lua
+open77-server.d.lua
+.luarc.json
+
+# OS & archive artifacts
+*.zip
+.DS_Store
+Thumbs.db

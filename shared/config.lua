@@ -1,0 +1,63 @@
+Open77AfkConfig = {
+    command = "afk",
+    maxReasonBytes = 48,
+    commandCooldownSeconds = 0.5,
+    armGraceMs = 600,
+    maxCaptureWaitMs = 1500,
+
+    plate = {
+        label = "AFK",
+        defaultSublabel = "",
+        color = "#FCEE0A",
+        accent = "#FCEE0A",
+        background = "#0A1220E6",
+        maxDistance = 45.0,
+        refDistance = 5.0,
+        minDepth = 1.25,
+        refFov = 68.0,
+        minScale = 0.25,
+        maxScale = 2.5,
+        scaleEpsilon = 0.015,
+        offsetStanding = 2.28,
+        offsetCrouched = 1.58,
+        offsetVehicle = 1.68,
+        maxVisiblePlates = 28,
+        scalePollMs = 33,
+        reconcileMs = 250,
+        showOnLocalInThirdPerson = true,
+    },
+
+    activity = {
+        pollMs = 50,
+        moveDistanceMeters = 0.18,
+        speedThreshold = 0.08,
+        dismissOnYawChange = true,
+        yawThresholdDegrees = 18.0,
+        stickDeadzone = 0.25,
+        voiceVadLevelThreshold = 0.12,
+        defaultPttKey = "N",
+        movementKeys = {
+            "W", "A", "S", "D", "UP", "DOWN", "LEFT", "RIGHT",
+            "SPACE", "SHIFT", "CTRL", "C", "F", "R", "E", "Q",
+            "G", "V", "X", "TAB", "MOUSE1", "MOUSE2",
+        },
+        gamepadButtons = {
+            "padA", "padB", "padX", "padY",
+            "padLB", "padRB",
+            "padUp", "padDown", "padLeft", "padRight",
+        },
+        gamepadAxes = {
+            "padLeftStickX", "padLeftStickY",
+            "padRightStickX", "padRightStickY",
+            "padLeftTrigger", "padRightTrigger",
+        },
+    },
+
+    messages = {
+        enabled = "You are now AFK. Move or interact to clear your status.",
+        enabledWithReason = "You are now AFK (%s). Move or interact to clear your status.",
+        cleared = "You are no longer AFK.",
+        author = "AFK",
+        color = { 252, 238, 10 },
+    },
+}
