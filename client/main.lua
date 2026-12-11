@@ -5,11 +5,15 @@ local Activity = Open77AfkActivity
 local RESOURCE = GetCurrentResourceName()
 local EVENT_PLAYER_CHANGED = "open77_afk:playerChanged"
 local EVENT_ROSTER = "open77_afk:roster"
+local EVENT_CONFIG = "open77_afk:config"
 local EVENT_CLEAR = "open77_afk:clear"
 local EVENT_SYNC_REQUEST = "open77_afk:syncRequest"
+local EVENT_TOGGLE_CHANGED = "open77_afk:toggleChanged"
 
 local running = true
 local afkRoster = {} -- [playerId] = { reason = string }
+local serverEnabled = Config.enabled ~= false
+local localEnabled = true
 
 local function normalizePlayerId(value)
     local id = tonumber(value)
@@ -28,18 +32,74 @@ local function resolveLocalId()
     return nil
 end
 
+local function isEffectivelyEnabled()
+    return serverEnabled and localEnabled
+end
+
+local function getToggleState()
+    local plateCfg = Plate.getConfig()
+    return {
+        enabled = isEffectivelyEnabled(),
+        localEnabled = localEnabled,
+        featureEnabled = serverEnabled,
+        maxDistance = plateCfg.maxDistance,
+        icon = plateCfg.icon,
+    }
+end
+
+local function loadPersistedToggle()
+    if Config.persistClientToggle ~= true then return end
+    if type(Open77) ~= "table" or type(Open77.kvp) ~= "table" or type(Open77.kvp.get) ~= "function" then
+        return
+    end
+    local ok, stored = pcall(Open77.kvp.get, Config.kvpEnabledKey or "afk.enabled", true)
+    if ok and type(stored) == "boolean" then
+        localEnabled = stored
+    end
+end
+
+local function savePersistedToggle(value)
+    if Config.persistClientToggle ~= true then return end
+    if type(Open77) ~= "table" or type(Open77.kvp) ~= "table" or type(Open77.kvp.set) ~= "function" then
+        return
+    end
+    pcall(Open77.kvp.set, Config.kvpEnabledKey or "afk.enabled", value == true)
+end
+
+local function applyToggleChange()
+    local localId = resolveLocalId()
+    Plate.reconcile(afkRoster, localId, isEffectivelyEnabled())
+    TriggerEvent(EVENT_TOGGLE_CHANGED, getToggleState())
+end
+
+local function setLocalEnabled(value, options)
+    local desired = value ~= false
+    local persist = type(options) ~= "table" or options.persist ~= false
+    local changed = (localEnabled ~= desired)
+    localEnabled = desired
+    if persist then
+        savePersistedToggle(desired)
+    end
+    if changed then
+        applyToggleChange()
+    else
+        Plate.reconcile(afkRoster, resolveLocalId(), isEffectivelyEnabled())
+    end
+    return isEffectivelyEnabled()
+end
+
 local function requestClear(cause)
     local localId = resolveLocalId()
     if localId ~= nil and afkRoster[localId] ~= nil then
         afkRoster[localId] = nil
-        Plate.reconcile(afkRoster, localId)
+        Plate.reconcile(afkRoster, localId, isEffectivelyEnabled())
     end
     Activity.stop()
     pcall(TriggerServerEvent, EVENT_CLEAR, tostring(cause or "activity"))
 end
 
 local function syncLocalActivity(localId)
-    if localId ~= nil and afkRoster[localId] ~= nil then
+    if isEffectivelyEnabled() and localId ~= nil and afkRoster[localId] ~= nil then
         if not Activity.isActive() then
             Activity.start(localId, requestClear)
         end
@@ -49,6 +109,23 @@ local function syncLocalActivity(localId)
         end
     end
 end
+
+RegisterNetEvent(EVENT_CONFIG, function(payload)
+    if not running or type(payload) ~= "table" then return end
+    if type(payload.enabled) == "boolean" then
+        serverEnabled = payload.enabled
+    end
+    Plate.applyConfig(payload)
+
+    local localId = resolveLocalId()
+    if not serverEnabled then
+        afkRoster = {}
+        Activity.stop()
+    else
+        syncLocalActivity(localId)
+    end
+    applyToggleChange()
+end)
 
 RegisterNetEvent(EVENT_PLAYER_CHANGED, function(payload)
     if not running or type(payload) ~= "table" then return end
@@ -62,7 +139,7 @@ RegisterNetEvent(EVENT_PLAYER_CHANGED, function(payload)
     end
 
     local localId = resolveLocalId()
-    Plate.reconcile(afkRoster, localId)
+    Plate.reconcile(afkRoster, localId, isEffectivelyEnabled())
     if localId ~= nil and id == localId then
         syncLocalActivity(localId)
     end
@@ -82,12 +159,22 @@ RegisterNetEvent(EVENT_ROSTER, function(list)
     afkRoster = nextRoster
 
     local localId = resolveLocalId()
-    Plate.reconcile(afkRoster, localId)
+    Plate.reconcile(afkRoster, localId, isEffectivelyEnabled())
     syncLocalActivity(localId)
+end)
+
+AddEventHandler("open77_afk:setEnabled", function(value)
+    setLocalEnabled(value == true or value == "1" or value == "true")
+end)
+
+AddEventHandler("open77_afk:toggle", function()
+    setLocalEnabled(not localEnabled)
 end)
 
 AddEventHandler("onClientResourceStart", function(name)
     if name ~= RESOURCE then return end
+    loadPersistedToggle()
+    Plate.init()
     Activity.refreshPttKey()
     pcall(TriggerServerEvent, EVENT_SYNC_REQUEST)
 end)
@@ -105,22 +192,23 @@ AddEventHandler("onClientResourceStop", function(name)
     Plate.clear()
 end)
 
--- Plate reconciliation & perspective scale loop.
+-- Proximity, occlusion, posture reconciliation & camera FOV scaling loop.
 CreateThread(function()
     local nextReconcileAt = 0
     while running do
         local now = Open77.time.monotonic()
-        if now >= nextReconcileAt then
-            nextReconcileAt = now + ((tonumber(Config.plate.reconcileMs) or 250) / 1000.0)
-            local localId = resolveLocalId()
-            Plate.reconcile(afkRoster, localId)
-        end
-
-        local hasPlates = Plate.updateScales()
-        if hasPlates then
-            Wait(tonumber(Config.plate.scalePollMs) or 33)
+        if isEffectivelyEnabled() and next(afkRoster) ~= nil then
+            if now >= nextReconcileAt then
+                nextReconcileAt = now + ((tonumber(Config.icon.reconcileMs) or 100) / 1000.0)
+                Plate.reconcile(afkRoster, resolveLocalId(), true)
+            end
+            Plate.updateFov()
+            Wait(tonumber(Config.icon.fovPollMs) or 100)
         else
-            Wait(tonumber(Config.plate.reconcileMs) or 250)
+            if Plate.hasActive() then
+                Plate.reconcile(afkRoster, resolveLocalId(), false)
+            end
+            Wait(250)
         end
     end
 end)
@@ -170,3 +258,12 @@ exports("clear", function(cause)
     requestClear(cause or "export")
     return true
 end)
+
+exports("setEnabled", setLocalEnabled)
+exports("isEnabled", isEffectivelyEnabled)
+exports("isLocalEnabled", function() return localEnabled end)
+exports("isFeatureEnabled", function() return serverEnabled end)
+exports("toggle", function(options)
+    return setLocalEnabled(not localEnabled, options)
+end)
+exports("getToggleState", getToggleState)

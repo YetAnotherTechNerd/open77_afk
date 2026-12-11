@@ -1,0 +1,112 @@
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  pointer-events: none;
+  user-select: none;
+  font-family: "Rajdhani", "Chakra Petch", "Segoe UI", system-ui, sans-serif;
+}
+
+#afk-icons {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.afk-marker {
+  position: fixed;
+  left: 0;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  pointer-events: none;
+  will-change: transform, opacity;
+  transform: translate3d(var(--anchor-x, -9999px), var(--anchor-y, -9999px), 0)
+    translate3d(-50%, -100%, 0)
+    scale(var(--icon-scale, 1));
+  transform-origin: 50% 100%;
+  opacity: 0;
+  transition: opacity 110ms ease-out;
+}
+
+.afk-marker.visible {
+  opacity: 1;
+}
+
+.afk-badge {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  background: var(--afk-bg, rgba(10, 18, 32, 0.85));
+  border: 1.5px solid var(--afk-accent, #fcee0a);
+  box-shadow:
+    0 4px 14px rgba(0, 0, 0, 0.48),
+    0 0 12px rgba(252, 238, 10, 0.18);
+  box-sizing: border-box;
+}
+
+.afk-badge svg {
+  width: 28px;
+  height: 28px;
+  display: block;
+  overflow: visible;
+}
+
+.afk-badge .icon-stroke {
+  stroke: var(--afk-color, #fcee0a);
+  fill: none;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.afk-badge .icon-key {
+  fill: var(--afk-color, #fcee0a);
+  stroke: none;
+}
+
+.afk-badge .icon-slash-cut {
+  stroke: var(--afk-bg, #0a1220);
+  fill: none;
+  stroke-width: 4.4;
+  stroke-linecap: round;
+}
+
+.afk-badge .icon-slash {
+  stroke: var(--afk-accent, #fcee0a);
+  fill: none;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+}
+
+.afk-reason {
+  max-width: 180px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--afk-bg, rgba(10, 18, 32, 0.85));
+  border: 1px solid var(--afk-accent, #fcee0a);
+  color: var(--afk-color, #fcee0a);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: center;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+}
+
+.afk-reason:empty {
+  display: none;
+}

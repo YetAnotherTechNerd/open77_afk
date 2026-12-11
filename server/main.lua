@@ -4,19 +4,80 @@ local Rules = Open77AfkRules
 local RESOURCE = GetCurrentResourceName()
 local EVENT_PLAYER_CHANGED = "open77_afk:playerChanged"
 local EVENT_ROSTER = "open77_afk:roster"
+local EVENT_CONFIG = "open77_afk:config"
 local EVENT_CLEAR = "open77_afk:clear"
 local EVENT_SYNC_REQUEST = "open77_afk:syncRequest"
 local EVENT_LOCAL_CHANGED = "open77_afk:changed"
+local EVENT_FEATURE_CHANGED = "open77_afk:featureStateChanged"
+
+local DEFAULTS = {
+    enabled = Config.enabled ~= false,
+    maxDistance = tonumber(Config.icon and Config.icon.maxDistance) or 1.0,
+    icon = Rules.normalizeIcon(Config.icon and Config.icon.style, "keyboard-off"),
+}
+
+local DECLARATION = {
+    enabled = {
+        value = DEFAULTS.enabled,
+        type = "boolean",
+        apply = "live",
+        label = "AFK Icons Enabled",
+        group = "AFK",
+        order = 1,
+        description = "Master on/off toggle for /afk and overhead AFK icons.",
+    },
+    maxDistance = {
+        value = DEFAULTS.maxDistance,
+        type = "number",
+        min = 0.5,
+        max = 50.0,
+        step = 0.25,
+        unit = "m",
+        apply = "live",
+        label = "AFK Icon Display Radius",
+        group = "AFK",
+        order = 2,
+        description = "Maximum player-to-player distance (metres) at which an overhead AFK icon appears.",
+    },
+    icon = {
+        value = DEFAULTS.icon,
+        type = "enum",
+        choices = { "keyboard-off", "headphones-off" },
+        apply = "live",
+        label = "AFK Icon Style",
+        group = "AFK",
+        order = 3,
+        description = "Overhead SVG icon rendered above AFK players.",
+    },
+}
+
+local Tune = nil
+if type(Open77) == "table" and type(Open77.tunables) == "table"
+    and type(Open77.tunables.declare) == "function" then
+    local ok, proxy = pcall(Open77.tunables.declare, DECLARATION)
+    if ok then
+        Tune = proxy
+    else
+        print(("[%s] tunables unavailable, using defaults: %s"):format(RESOURCE, tostring(proxy)))
+    end
+end
+
+local fallbackConfig = {
+    enabled = DEFAULTS.enabled,
+    maxDistance = DEFAULTS.maxDistance,
+    icon = DEFAULTS.icon,
+}
 
 local afkPlayers = {} -- [playerId] = { startedAt = number, reason = string }
 local lastCommandAt = {}
 local lastSyncAt = {}
 local lastSuggestionAt = {}
+local lastFeatureEnabled = DEFAULTS.enabled
 
 local CHAT_SUGGESTIONS = {
     {
         command = "/" .. Config.command,
-        help = "Toggle your overhead AFK plate (clears automatically when you move or interact).",
+        help = "Toggle your overhead AFK icon (clears automatically when you move or interact).",
         parameters = {
             { name = "reason", help = "Optional short away note (max 48 chars)." },
         },
@@ -33,6 +94,33 @@ end
 
 local function nowSeconds()
     return Open77.time.monotonic()
+end
+
+local function readConfig()
+    local cfg = {
+        enabled = fallbackConfig.enabled,
+        maxDistance = fallbackConfig.maxDistance,
+        icon = fallbackConfig.icon,
+    }
+    if Tune ~= nil then
+        local okEnabled, vEnabled = pcall(function() return Tune.enabled end)
+        if okEnabled and type(vEnabled) == "boolean" then
+            cfg.enabled = vEnabled
+        end
+        local okDist, vDist = pcall(function() return Tune.maxDistance end)
+        if okDist and Rules.isFinite(vDist) then
+            cfg.maxDistance = Rules.clamp(vDist, 0.5, 50.0)
+        end
+        local okIcon, vIcon = pcall(function() return Tune.icon end)
+        if okIcon and type(vIcon) == "string" then
+            cfg.icon = Rules.normalizeIcon(vIcon, DEFAULTS.icon)
+        end
+    end
+    return cfg
+end
+
+local function isFeatureEnabled()
+    return readConfig().enabled == true
 end
 
 local function sendChat(playerId, text)
@@ -77,6 +165,9 @@ local function setAfk(playerId, active, reason, cause)
     end
 
     if active == true then
+        if not isFeatureEnabled() then
+            return false, "feature_disabled"
+        end
         local cleanReason = Rules.sanitizeReason(reason, Config.maxReasonBytes)
         local existing = afkPlayers[id]
         if existing ~= nil and existing.reason == cleanReason then
@@ -120,10 +211,55 @@ local function setAfk(playerId, active, reason, cause)
     })
     TriggerEvent(EVENT_LOCAL_CHANGED, id, false, "", clearCause)
 
-    if clearCause ~= "disconnected" and clearCause ~= "resource_stopping" then
+    if clearCause ~= "disconnected" and clearCause ~= "resource_stopping" and clearCause ~= "feature_disabled" then
         sendChat(id, Config.messages.cleared)
     end
     return true
+end
+
+local function clearAllAfk(cause)
+    local ids = {}
+    for playerId in pairs(afkPlayers) do
+        ids[#ids + 1] = playerId
+    end
+    for _, id in ipairs(ids) do
+        setAfk(id, false, "", cause)
+    end
+end
+
+local function pushConfig(target)
+    local cfg = readConfig()
+    TriggerClientEvent(EVENT_CONFIG, target, cfg)
+    return cfg
+end
+
+local function syncFeatureTransition()
+    local cfg = pushConfig(-1)
+    if cfg.enabled ~= lastFeatureEnabled then
+        lastFeatureEnabled = cfg.enabled
+        if not cfg.enabled then
+            clearAllAfk("feature_disabled")
+        end
+        TriggerEvent(EVENT_FEATURE_CHANGED, cfg.enabled)
+    elseif not cfg.enabled and next(afkPlayers) ~= nil then
+        clearAllAfk("feature_disabled")
+    end
+    return cfg.enabled
+end
+
+local function setFeatureEnabled(enabled)
+    local desired = enabled == true
+    fallbackConfig.enabled = desired
+    if Tune ~= nil and type(Open77) == "table" and type(Open77.tunables) == "table"
+        and type(Open77.tunables.set) == "function" then
+        pcall(Open77.tunables.set, "enabled", desired)
+    end
+    syncFeatureTransition()
+    return isFeatureEnabled()
+end
+
+local function toggleFeature()
+    return setFeatureEnabled(not isFeatureEnabled())
 end
 
 local function clearIfPastGrace(playerId, cause)
@@ -162,6 +298,11 @@ RegisterCommand(Config.command, function(player, args)
         return
     end
 
+    if not isFeatureEnabled() then
+        sendChat(id, Config.messages.featureDisabled)
+        return
+    end
+
     local now = nowSeconds()
     local cooldown = tonumber(Config.commandCooldownSeconds) or 0.5
     if lastCommandAt[id] ~= nil and (now - lastCommandAt[id]) < cooldown then
@@ -187,6 +328,22 @@ RegisterCommand(Config.command, function(player, args)
 
     setAfk(id, true, cleanReason, "command")
 end, false)
+
+-- ACL-restricted operator commands for toggling the AFK feature from console/Warden/admin chat.
+RegisterCommand("afk.toggle", function(player)
+    local enabled = toggleFeature()
+    sendChat(player, ("AFK icons %s."):format(enabled and "enabled" or "disabled"))
+end, true)
+
+RegisterCommand("afk.enable", function(player)
+    setFeatureEnabled(true)
+    sendChat(player, "AFK icons enabled.")
+end, true)
+
+RegisterCommand("afk.disable", function(player)
+    setFeatureEnabled(false)
+    sendChat(player, "AFK icons disabled.")
+end, true)
 
 RegisterNetEvent("chat:ready", function()
     local id = normalizePlayerId(source)
@@ -215,6 +372,7 @@ RegisterNetEvent(EVENT_SYNC_REQUEST, function()
     end
     lastSyncAt[id] = now
 
+    pushConfig(id)
     TriggerClientEvent(EVENT_ROSTER, id, buildRoster())
 end)
 
@@ -226,6 +384,16 @@ RegisterNetEvent(EVENT_CLEAR, function(cause)
     local cleanCause = Rules.sanitizeReason(cause, 32)
     if cleanCause == "" then cleanCause = "activity" end
     setAfk(id, false, "", cleanCause)
+end)
+
+AddEventHandler("onPlayerConnected", function(playerIdStr)
+    local id = normalizePlayerId(playerIdStr)
+    if id == nil then return end
+    pushConfig(id)
+end)
+
+AddEventHandler("onTunableChanged", function()
+    syncFeatureTransition()
 end)
 
 -- Server-side automatic dismissal hooks complement the client activity monitor.
@@ -276,6 +444,8 @@ end)
 
 AddEventHandler("onResourceStart", function(name)
     if name ~= RESOURCE then return end
+    lastFeatureEnabled = isFeatureEnabled()
+    pushConfig(-1)
     if type(Open77) == "table" and type(Open77.chat) == "table" and type(Open77.chat.addSuggestions) == "function" then
         pcall(Open77.chat.addSuggestions, -1, CHAT_SUGGESTIONS)
     else
@@ -285,13 +455,16 @@ end)
 
 AddEventHandler("onResourceStop", function(name)
     if name ~= RESOURCE then return end
-    local ids = {}
-    for playerId in pairs(afkPlayers) do
-        ids[#ids + 1] = playerId
-    end
-    for _, id in ipairs(ids) do
-        setAfk(id, false, "", "resource_stopping")
-    end
+    clearAllAfk("resource_stopping")
+end)
+
+-- Server local events so any server script can toggle AFK without touching exports.
+AddEventHandler("open77_afk:setFeatureEnabled", function(enabled)
+    setFeatureEnabled(enabled == true)
+end)
+
+AddEventHandler("open77_afk:toggleFeature", function()
+    toggleFeature()
 end)
 
 exports("isAfk", function(playerId)
@@ -313,3 +486,7 @@ end)
 exports("setAfk", function(playerId, active, reason, cause)
     return setAfk(playerId, active == true, reason, cause or "export")
 end)
+
+exports("isFeatureEnabled", isFeatureEnabled)
+exports("setFeatureEnabled", setFeatureEnabled)
+exports("toggleFeature", toggleFeature)

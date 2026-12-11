@@ -1,5 +1,5 @@
 -- Standalone Lua 5.4 unit tests for Open77AfkRules and Open77AfkConfig.
--- Run with: lua open77_afk/tests/rules_test.lua
+-- Run with: lua tests/rules_test.lua
 
 local function loadChunk(path)
     local chunk, err = loadfile(path)
@@ -27,10 +27,10 @@ local function test(name, fn)
 end
 
 test("computePerspectiveScale scales inversely with depth at reference FOV", function()
-    local cfg = Config.plate
-    local atRef = Rules.computePerspectiveScale(5.0, cfg.refFov, cfg)
-    local atDouble = Rules.computePerspectiveScale(10.0, cfg.refFov, cfg)
-    local atQuad = Rules.computePerspectiveScale(20.0, cfg.refFov, cfg)
+    local cfg = Config.icon
+    local atRef = Rules.computePerspectiveScale(cfg.refDistance, cfg.refFov, cfg)
+    local atDouble = Rules.computePerspectiveScale(cfg.refDistance * 2.0, cfg.refFov, cfg)
+    local atQuad = Rules.computePerspectiveScale(cfg.refDistance * 4.0, cfg.refFov, cfg)
 
     assertNear(atRef, 1.0, 0.002, "scale at refDistance")
     assertNear(atDouble, 0.5, 0.002, "scale at 2x distance")
@@ -38,21 +38,54 @@ test("computePerspectiveScale scales inversely with depth at reference FOV", fun
     assertNear(atDouble / atRef, 0.5, 0.002, "2x distance ratio")
 end)
 
-test("computePerspectiveScale scales proportionally with camera zoom FOV", function()
-    local cfg = Config.plate
-    local wide = Rules.computePerspectiveScale(10.0, 68.0, cfg)
-    local zoomed = Rules.computePerspectiveScale(10.0, 34.0, cfg)
-    assert(zoomed > wide, "narrower FOV must enlarge plate proportionally to character")
+test("computeFovFactor and computePerspectiveScale scale proportionally with zoom FOV", function()
+    local cfg = Config.icon
+    assertNear(Rules.computeFovFactor(cfg.refFov, cfg.refFov), 1.0, 1e-4, "ref FOV factor")
+    assertNear(Rules.computeFovFactor(0 / 0, cfg.refFov), 1.0, 1e-4, "NaN FOV fallback")
+
+    local wide = Rules.computePerspectiveScale(3.2, 68.0, cfg)
+    local zoomed = Rules.computePerspectiveScale(3.2, 34.0, cfg)
+    assert(zoomed > wide, "narrower FOV must enlarge icon proportionally to character")
     local expectedRatio = math.tan(math.rad(68.0) * 0.5) / math.tan(math.rad(34.0) * 0.5)
     assertNear(zoomed / wide, expectedRatio, 0.01, "FOV proportionality ratio")
 end)
 
 test("computePerspectiveScale clamps to minScale, maxScale, and handles invalid depth", function()
-    local cfg = Config.plate
-    assertNear(Rules.computePerspectiveScale(0.2, cfg.refFov, cfg), cfg.maxScale, 0.001, "near clamp")
+    local cfg = Config.icon
+    assertNear(Rules.computePerspectiveScale(0.1, cfg.refFov, cfg), cfg.maxScale, 0.001, "near clamp")
     assertNear(Rules.computePerspectiveScale(200.0, cfg.refFov, cfg), cfg.minScale, 0.001, "far clamp")
     assertNear(Rules.computePerspectiveScale(-5.0, cfg.refFov, cfg), cfg.maxScale, 0.001, "negative depth")
     assertNear(Rules.computePerspectiveScale(0 / 0, cfg.refFov, cfg), cfg.maxScale, 0.001, "NaN depth")
+end)
+
+test("isWithinDisplayRange enforces 1 m default display radius around player", function()
+    local origin = { x = 10.0, y = 20.0, z = 5.0 }
+    assertNear(Config.icon.maxDistance, 1.0, 1e-6, "default maxDistance is 1.0 m")
+
+    local okSelf, dSelf = Rules.isWithinDisplayRange(origin, { x = 10.0, y = 20.0, z = 5.0 }, 1.0)
+    assert(okSelf == true and dSelf == 0.0, "0 m must be in range")
+
+    local okNear, dNear = Rules.isWithinDisplayRange(origin, { x = 10.95, y = 20.0, z = 5.0 }, 1.0)
+    assert(okNear == true and math.abs(dNear - 0.95) < 1e-6, "0.95 m must be in range")
+
+    local okEdge, dEdge = Rules.isWithinDisplayRange(origin, { x = 11.0, y = 20.0, z = 5.0 }, 1.0)
+    assert(okEdge == true and math.abs(dEdge - 1.0) < 1e-6, "1.0 m boundary must be in range")
+
+    local okOutside = Rules.isWithinDisplayRange(origin, { x = 11.01, y = 20.0, z = 5.0 }, 1.0)
+    assert(okOutside == false, "1.01 m must be outside 1 m range")
+
+    local okFar = Rules.isWithinDisplayRange(origin, { x = 12.5, y = 20.0, z = 5.0 }, 1.0)
+    assert(okFar == false, "2.5 m must be outside 1 m range")
+
+    assert(Rules.isWithinDisplayRange(nil, origin, 1.0) == false, "nil localPos rejected")
+    assert(Rules.isWithinDisplayRange(origin, origin, 0) == false, "zero maxDistance rejected")
+end)
+
+test("normalizeIcon accepts keyboard-off and headphones-off and rejects unknown styles", function()
+    assert(Rules.normalizeIcon("keyboard-off", "keyboard-off") == "keyboard-off")
+    assert(Rules.normalizeIcon(" HEADPHONES-OFF ", "keyboard-off") == "headphones-off")
+    assert(Rules.normalizeIcon("invalid-icon", "keyboard-off") == "keyboard-off")
+    assert(Rules.normalizeIcon(nil, "headphones-off") == "headphones-off")
 end)
 
 test("sanitizeReason strips control characters, trims whitespace, and caps length", function()
@@ -76,7 +109,7 @@ test("yawDeltaDegrees handles 0/360 wrap-around cleanly", function()
 end)
 
 test("postureOffsetZ picks standing, crouched, or vehicle height", function()
-    local cfg = Config.plate
+    local cfg = Config.icon
     assertNear(Rules.postureOffsetZ(false, false, cfg), cfg.offsetStanding, 1e-6, "standing")
     assertNear(Rules.postureOffsetZ(true, false, cfg), cfg.offsetCrouched, 1e-6, "crouched")
     assertNear(Rules.postureOffsetZ(true, true, cfg), cfg.offsetVehicle, 1e-6, "vehicle wins")
